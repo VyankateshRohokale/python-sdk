@@ -337,18 +337,41 @@ class DaprCheckpointer(BaseCheckpointSaver[Checkpoint]):
         self.client.delete_state(store_name=self.store_name, key=key)
 
         reg_resp = self.client.get_state(store_name=self.store_name, key=self.REGISTRY_KEY)
-        if not reg_resp.data:
-            return
-
-        registry = json.loads(reg_resp.data)
-
-        if key in registry:
-            registry.remove(key)
+        updated_registry = self._registry_without(key, reg_resp.data)
+        if updated_registry is not None:
             self.client.save_state(
                 store_name=self.store_name,
                 key=self.REGISTRY_KEY,
-                value=json.dumps(registry),
+                value=updated_registry,
             )
+
+    async def adelete_thread(self, config: RunnableConfig) -> None:
+        """Async counterpart of `delete_thread`, using the async Dapr client."""
+        client = self._get_async_client()
+        key = self._get_key(config)
+
+        await client.delete_state(store_name=self.store_name, key=key)
+
+        reg_resp = await client.get_state(store_name=self.store_name, key=self.REGISTRY_KEY)
+        updated_registry = self._registry_without(key, reg_resp.data)
+        if updated_registry is not None:
+            await client.save_state(
+                store_name=self.store_name,
+                key=self.REGISTRY_KEY,
+                value=updated_registry,
+            )
+
+    def _registry_without(self, key: str, data: Union[str, bytes]) -> Optional[str]:
+        """Return the registry JSON with `key` removed, or None if there is nothing to save."""
+        if not data:
+            return None
+
+        registry = json.loads(data)
+        if key not in registry:
+            return None
+
+        registry.remove(key)
+        return json.dumps(registry)
 
     def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
         key = self._latest_pointer_key(config)

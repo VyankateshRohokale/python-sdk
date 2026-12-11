@@ -64,7 +64,7 @@ all_checkpoints = [t async for t in cp.alist(config)]
 
 **`delete_thread(config)`** — Deletes checkpoint data and removes it from the registry.
 
-**`aput`, `aput_writes`, `aget_tuple`, `alist`** — Async counterparts of `put`, `put_writes`, `get_tuple` and `list`, which LangGraph calls from `ainvoke` / `astream`. They use the async client (`dapr.aio.clients.DaprClient`), which is created lazily on the first async call so its gRPC channel is bound to the running event loop. The sync and async variants share the same `_prepare_*` / `_*_from_data` helpers, so they save and read exactly the same keys and payloads; only the I/O differs. `alist` accepts `filter`, `before` and `limit` for compatibility with LangGraph but, like `list`, does not apply them. There is no `adelete_thread` yet.
+**`aput`, `aput_writes`, `aget_tuple`, `alist`, `adelete_thread`** — Async counterparts of `put`, `put_writes`, `get_tuple`, `list` and `delete_thread`, which LangGraph calls from `ainvoke` / `astream`. They use the async client (`dapr.aio.clients.DaprClient`), which is created lazily on the first async call so its gRPC channel is bound to the running event loop. The sync and async variants share the same `_prepare_*` / `_*_from_data` helpers, so they save and read exactly the same keys and payloads; only the I/O differs. `alist` accepts `filter`, `before` and `limit` for compatibility with LangGraph but, like `list`, does not apply them.
 
 ## Data storage schema
 

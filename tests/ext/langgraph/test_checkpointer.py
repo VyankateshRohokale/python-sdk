@@ -288,6 +288,44 @@ class DaprCheckpointerAsyncTest(unittest.IsolatedAsyncioTestCase):
         assert tup.metadata['step'] == 3
         self.mock_client.get_state.assert_not_called()
 
+    async def test_adelete_thread_removes_key_and_updates_registry(self):
+        self.mock_async_client.delete_state = mock.AsyncMock()
+        self.mock_async_client.get_state.return_value.data = json.dumps(['lg:t1', 'lg:t2'])
+
+        cp = DaprCheckpointer(self.store, self.prefix)
+        await cp.adelete_thread(self.config)
+
+        self.mock_async_client.delete_state.assert_awaited_once_with(
+            store_name='statestore',
+            key='lg:t1',
+        )
+        self.mock_async_client.save_state.assert_awaited_once_with(
+            store_name='statestore',
+            key=DaprCheckpointer.REGISTRY_KEY,
+            value=json.dumps(['lg:t2']),
+        )
+        self.mock_client.delete_state.assert_not_called()
+
+    async def test_adelete_thread_leaves_registry_alone_when_key_is_not_in_it(self):
+        self.mock_async_client.delete_state = mock.AsyncMock()
+        self.mock_async_client.get_state.return_value.data = json.dumps(['lg:other'])
+
+        cp = DaprCheckpointer(self.store, self.prefix)
+        await cp.adelete_thread(self.config)
+
+        self.mock_async_client.delete_state.assert_awaited_once()
+        self.mock_async_client.save_state.assert_not_called()
+
+    async def test_adelete_thread_without_a_registry_only_deletes_the_key(self):
+        self.mock_async_client.delete_state = mock.AsyncMock()
+        self.mock_async_client.get_state.return_value.data = b''
+
+        cp = DaprCheckpointer(self.store, self.prefix)
+        await cp.adelete_thread(self.config)
+
+        self.mock_async_client.delete_state.assert_awaited_once()
+        self.mock_async_client.save_state.assert_not_called()
+
     async def test_aget_tuple_reads_pointer_then_checkpoint_key(self):
         pointer = b'checkpoint:t1::cp1'
         wrapper = {'checkpoint': {'v': 1, 'id': 'cp1'}, 'metadata': {'step': 1}}
