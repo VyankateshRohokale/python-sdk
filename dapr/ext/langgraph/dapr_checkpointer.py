@@ -18,6 +18,7 @@ import logging
 import random
 import threading
 import time
+from functools import partial
 from typing import (
     Any,
     AsyncIterator,
@@ -487,35 +488,40 @@ class DaprCheckpointer(BaseCheckpointSaver[Checkpoint]):
             checkpoint_tuple.metadata.get(key) == value for key, value in (filter or {}).items()
         )
 
-    def delete_thread(self, config: RunnableConfig) -> None:
-        key = self._get_key(config)
+    def delete_thread(self, config: Union[str, RunnableConfig]) -> None:
+        """Removes the thread's state key and its registry entry.
+
+        Args:
+            config: the thread id, as in LangGraph's `BaseCheckpointSaver`, or a config naming it.
+
+        Raises:
+            ValueError: if no thread id is given.
+        """
+        key = self._thread_key(config)
 
         self.client.delete_state(store_name=self.store_name, key=key)
 
-        reg_resp = self.client.get_state(store_name=self.store_name, key=self.REGISTRY_KEY)
-        updated_registry = self._registry_without(key, reg_resp.data)
-        if updated_registry is not None:
-            self.client.save_state(
-                store_name=self.store_name,
-                key=self.REGISTRY_KEY,
-                value=updated_registry,
-            )
+        with self._lock:
+            self._update_state(self.REGISTRY_KEY, partial(self._registry_without, key))
 
-    async def adelete_thread(self, config: RunnableConfig) -> None:
+    async def adelete_thread(self, config: Union[str, RunnableConfig]) -> None:
         """Async counterpart of `delete_thread`, using the async Dapr client."""
         client = self._get_async_client()
-        key = self._get_key(config)
+        key = self._thread_key(config)
 
         await client.delete_state(store_name=self.store_name, key=key)
 
-        reg_resp = await client.get_state(store_name=self.store_name, key=self.REGISTRY_KEY)
-        updated_registry = self._registry_without(key, reg_resp.data)
-        if updated_registry is not None:
-            await client.save_state(
-                store_name=self.store_name,
-                key=self.REGISTRY_KEY,
-                value=updated_registry,
-            )
+        async with self._async_lock:
+            await self._aupdate_state(self.REGISTRY_KEY, partial(self._registry_without, key))
+
+    def _thread_key(self, config: Union[str, RunnableConfig]) -> str:
+        """Like `_get_key`, but for deletes, which must never fall back to the `default` thread."""
+        thread_id = config
+        if isinstance(config, dict):
+            thread_id = config.get('configurable', {}).get('thread_id') or config.get('thread_id')
+        if not isinstance(thread_id, str) or not thread_id:
+            raise ValueError('A thread id is required to delete a thread.')
+        return f'{self.key_prefix}:{thread_id}'
 
     def _registry_without(self, key: str, data: Union[str, bytes]) -> Optional[str]:
         """Return the registry JSON with `key` removed, or None if there is nothing to save."""

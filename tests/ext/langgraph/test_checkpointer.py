@@ -206,6 +206,8 @@ class DaprCheckpointerTest(unittest.TestCase):
             store_name='statestore',
             key=DaprCheckpointer.REGISTRY_KEY,
             value=json.dumps([]),
+            etag=mock.ANY,
+            options=mock.ANY,
         )
 
 
@@ -304,44 +306,6 @@ class DaprCheckpointerAsyncTest(unittest.IsolatedAsyncioTestCase):
         assert tup.checkpoint['id'] == self.checkpoint['id']
         assert tup.metadata['step'] == 3
         self.mock_client.get_state.assert_not_called()
-
-    async def test_adelete_thread_removes_key_and_updates_registry(self):
-        self.mock_async_client.delete_state = mock.AsyncMock()
-        self.mock_async_client.get_state.return_value.data = json.dumps(['lg:t1', 'lg:t2'])
-
-        cp = DaprCheckpointer(self.store, self.prefix)
-        await cp.adelete_thread(self.config)
-
-        self.mock_async_client.delete_state.assert_awaited_once_with(
-            store_name='statestore',
-            key='lg:t1',
-        )
-        self.mock_async_client.save_state.assert_awaited_once_with(
-            store_name='statestore',
-            key=DaprCheckpointer.REGISTRY_KEY,
-            value=json.dumps(['lg:t2']),
-        )
-        self.mock_client.delete_state.assert_not_called()
-
-    async def test_adelete_thread_leaves_registry_alone_when_key_is_not_in_it(self):
-        self.mock_async_client.delete_state = mock.AsyncMock()
-        self.mock_async_client.get_state.return_value.data = json.dumps(['lg:other'])
-
-        cp = DaprCheckpointer(self.store, self.prefix)
-        await cp.adelete_thread(self.config)
-
-        self.mock_async_client.delete_state.assert_awaited_once()
-        self.mock_async_client.save_state.assert_not_called()
-
-    async def test_adelete_thread_without_a_registry_only_deletes_the_key(self):
-        self.mock_async_client.delete_state = mock.AsyncMock()
-        self.mock_async_client.get_state.return_value.data = b''
-
-        cp = DaprCheckpointer(self.store, self.prefix)
-        await cp.adelete_thread(self.config)
-
-        self.mock_async_client.delete_state.assert_awaited_once()
-        self.mock_async_client.save_state.assert_not_called()
 
     async def test_aget_tuple_reads_pointer_then_checkpoint_key(self):
         pointer = b'checkpoint:t1::cp1'
@@ -535,6 +499,14 @@ class DaprCheckpointerRoundTripTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(async_patcher.stop)
         client.get_state.side_effect = get_state
         client.save_state.side_effect = save_state
+
+        def delete_state(store_name, key, **kwargs):
+            if self.fail_on and key.startswith(self.fail_on):
+                raise OSError('state store unavailable')
+            self.state.pop(key, None)
+
+        client.delete_state.side_effect = delete_state
+        async_client.delete_state = mock.AsyncMock(side_effect=delete_state)
         async_client.get_state = mock.AsyncMock(side_effect=aget_state)
         async_client.save_state = mock.AsyncMock(side_effect=asave_state)
         self.async_client = async_client
@@ -559,6 +531,77 @@ class DaprCheckpointerRoundTripTest(unittest.IsolatedAsyncioTestCase):
         builder.add_node('respond', respond)
         builder.add_edge(START, 'respond')
         return builder.compile(checkpointer=self.cp)
+
+    def seed_threads(self, *thread_ids):
+        keys = [f'lg:{thread_id}' for thread_id in thread_ids]
+        for key in [*keys, 'lg:default']:
+            self.state[key] = b'{}'
+        self.state[DaprCheckpointer.REGISTRY_KEY] = json.dumps(keys).encode()
+
+    def registry(self):
+        return json.loads(self.state[DaprCheckpointer.REGISTRY_KEY])
+
+    async def delete(self, mode, thread):
+        if mode == 'async':
+            await self.cp.adelete_thread(thread)
+        else:
+            self.cp.delete_thread(thread)
+
+    async def test_delete_thread_accepts_a_thread_id_or_a_config(self):
+        for mode in ('sync', 'async'):
+            for thread in ('t1', self.config, {'thread_id': 't1'}):
+                with self.subTest(mode=mode, thread=thread):
+                    self.seed_threads('t1', 't2')
+
+                    await self.delete(mode, thread)
+
+                    assert 'lg:t1' not in self.state
+                    assert 'lg:default' in self.state
+                    assert self.registry() == ['lg:t2']
+
+    async def test_delete_thread_without_a_thread_id_deletes_nothing(self):
+        for mode in ('sync', 'async'):
+            for thread in ('', None, {}, {'configurable': {}}):
+                with self.subTest(mode=mode, thread=thread):
+                    self.seed_threads('t1')
+
+                    with self.assertRaises(ValueError):
+                        await self.delete(mode, thread)
+
+                    assert 'lg:default' in self.state
+                    assert self.registry() == ['lg:t1']
+
+    async def test_delete_thread_saves_no_registry_when_there_is_nothing_to_remove(self):
+        for mode in ('sync', 'async'):
+            with self.subTest(mode=mode):
+                self.state.clear()
+                await self.delete(mode, 't1')
+                assert DaprCheckpointer.REGISTRY_KEY not in self.state
+
+                self.seed_threads('t2')
+                versions = dict(self.versions)
+                await self.delete(mode, 't1')
+                assert self.versions == versions
+
+    async def test_failed_delete_keeps_the_registry_entry(self):
+        for mode in ('sync', 'async'):
+            with self.subTest(mode=mode):
+                self.seed_threads('t1')
+                self.fail_on = 'lg:t1'
+
+                with self.assertRaises(OSError):
+                    await self.delete(mode, 't1')
+
+                assert self.registry() == ['lg:t1']
+                self.fail_on = None
+
+    async def test_concurrent_deletes_lose_no_registry_update(self):
+        thread_ids = [f't{n}' for n in range(10)]
+        self.seed_threads(*thread_ids)
+
+        await asyncio.gather(*(self.cp.adelete_thread(t) for t in thread_ids))
+
+        assert self.registry() == []
 
     async def test_second_ainvoke_and_astream_continue_the_conversation(self):
         graph = self.echo_graph()

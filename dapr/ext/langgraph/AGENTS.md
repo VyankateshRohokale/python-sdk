@@ -43,7 +43,7 @@ all_checkpoints = cp.list(config)  # → list[CheckpointTuple]
 cp.put_writes(config, writes=[(channel, value)], task_id='task1')
 
 # Delete thread
-cp.delete_thread(config)
+cp.delete_thread('thread-1')  # or: await cp.adelete_thread('thread-1')
 
 # Async graphs (graph.ainvoke / graph.astream) use the async counterparts
 next_config = await cp.aput(config, checkpoint, metadata, new_versions)
@@ -62,11 +62,11 @@ all_checkpoints = [t async for t in cp.alist(config)]
 
 **`list(config, filter, before, limit)`** — Lists the checkpoints of one thread and namespace, newest first, from its index, each with its `pending_writes`. Entries of the older `dapr_checkpoint_registry` key are listed only for the thread they belong to. Without a `thread_id` nothing is returned. It does not search across threads or namespaces, and checkpoints saved before the index existed are not listed (the latest one still loads through `get_tuple`).
 
-**`delete_thread(config)`** — Deletes the `{key_prefix}:{thread_id}` key and removes it from the registry. It does not delete the checkpoint, pointer, index or writes keys.
+**`delete_thread(thread_id)`** — Takes a thread id or a config naming one, and raises `ValueError` without one. Deletes the `{key_prefix}:{thread_id}` key and removes it from the registry. It does not delete the checkpoint, pointer, index or writes keys.
 
-**`aput`, `aput_writes`, `aget_tuple`, `alist`, `adelete_thread`** — Async counterparts of `put`, `put_writes`, `get_tuple`, `list` and `delete_thread`, which LangGraph calls from `ainvoke` / `astream`. They use the async client (`dapr.aio.clients.DaprClient`), which is created lazily on the first async call. The checkpointer stays bound to that event loop, and raises `RuntimeError` from another one, until `aclose()` is called. The sync and async variants share the same helpers, so they save and read exactly the same keys and payloads; only the I/O differs.
+**`aput`, `aput_writes`, `aget_tuple`, `alist`, `adelete_thread`** — Async counterparts of `put`, `put_writes`, `get_tuple`, `list` and `delete_thread`. LangGraph calls them from its async graph methods, except `adelete_thread`, which you call yourself. They use the async client (`dapr.aio.clients.DaprClient`), which is created lazily on the first async call. The checkpointer stays bound to that event loop, and raises `RuntimeError` from another one, until `aclose()` is called. The sync and async variants share the same helpers, so they save and read exactly the same keys and payloads; only the I/O differs.
 
-**Consistency** — `put` saves the checkpoint, then the latest pointer, then the index, as separate requests. A failure leaves the previous checkpoint readable and repeating the call repairs the rest. The index and pending writes are read-modify-write: a lock serializes writers of one instance, and saves carry the etag with first-write concurrency, so a writer in another process or on the other (sync or async) path retries instead of overwriting. This protection needs a state store that supports etags. The latest pointer itself is last-write-wins.
+**Consistency** — `put` saves the checkpoint, then the latest pointer, then the index, as separate requests. A failure leaves the previous checkpoint readable and repeating the call repairs the rest. The registry, index and pending writes are read-modify-write: a lock serializes writers of one instance, and saves carry the etag with first-write concurrency, so a writer in another process or on the other (sync or async) path retries instead of overwriting. This protection needs a state store that supports etags. The latest pointer itself is last-write-wins.
 
 **Cost and limits** — `put` makes four state requests (checkpoint, pointer, index read and save). `get_tuple` makes three (pointer, checkpoint, writes). `list` makes two per returned checkpoint. The index holds every checkpoint id of a thread in one value (about 40 bytes each) and is rewritten by each `put`, so very long threads can reach the value size limit of the state store.
 
